@@ -107,10 +107,10 @@ button { cursor: pointer; }
 
 /* NEW ANALYSIS REFINED LAYOUT */
 .new-analysis-page { width: 100%; padding: 48px 0 80px; }
-.new-analysis-hero { max-width: 860px; margin: 0 auto 36px; text-align: center; }
-.new-analysis-hero .eyebrow { margin-bottom: 14px; justify-content: center; }
-.new-analysis-hero .page-title { font-size: clamp(38px, 6vw, 64px); font-weight: 800; letter-spacing: -2.5px; line-height: 1.05; margin: 0 0 16px; }
-.new-analysis-hero .page-description { font-size: 15px; line-height: 1.8; color: #444; margin: 0 auto; max-width: 760px; }
+.new-analysis-hero { width: 100%; max-width: 860px; margin: 0 auto 36px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.new-analysis-hero .eyebrow { margin: 0 0 14px; justify-content: center; }
+.new-analysis-hero .page-title { font-size: clamp(38px, 6vw, 64px); font-weight: 800; letter-spacing: -2.5px; line-height: 1.05; margin: 0 0 16px; text-align: center; width: 100%; }
+.new-analysis-hero .page-description { font-size: 15px; line-height: 1.8; color: #444; margin: 0 auto; max-width: 680px; text-align: center; }
 
 .new-analysis-content { max-width: 860px; margin: 0 auto; width: 100%; }
 
