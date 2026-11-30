@@ -34,16 +34,22 @@ class Settings(BaseSettings):
     ASTRA_API_KEY: str = ""
     ASTRA_BASE_URL: str = "https://api.experientiallabs.ai/v1"
     ASTRA_MODEL: str = "gpt-6-astra"
+    ASTRA_MAX_OUTPUT_TOKENS: int = 8192
+    ASTRA_MAX_PROMPT_CHARS: int = 60000
 
     # Provider 2: Google Gemini
     GEMINI_API_KEY: str = ""
     GEMINI_BASE_URL: Optional[str] = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MAX_OUTPUT_TOKENS: int = 8192
+    GEMINI_MAX_PROMPT_CHARS: int = 60000
 
     # Provider 3: Groq (Final Fallback)
     GROQ_API_KEY: str = ""
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+    GROQ_MAX_OUTPUT_TOKENS: int = 2048
+    GROQ_MAX_PROMPT_CHARS: int = 16000
 
     # Legacy aliases for backward compatibility
     AI_MODEL: str = "openai/gpt-oss-120b"

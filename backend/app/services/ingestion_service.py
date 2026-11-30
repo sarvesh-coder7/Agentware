@@ -1,7 +1,8 @@
+import hashlib
 import io
 import os
 import zipfile
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -151,23 +152,34 @@ def process_code_paste(code: str, language: str, filename: str) -> Dict[str, str
 
 def filter_analysis_files(files_dict: Dict[str, str], max_kb: int = 100) -> Dict[str, str]:
     """
-    Filter out binary/unneeded files and cap per-file size.
+    Filter out binary/unneeded files, generated/lockfiles, duplicates, and cap per-file size.
     """
     result: Dict[str, str] = {}
+    seen_hashes = set()
     max_bytes = max_kb * 1024
+    skip_exact = {
+        "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+        "poetry.lock", "cargo.lock", "composer.lock", "gemfile.lock",
+    }
+    skip_suffixes = (
+        ".min.js", ".min.css", ".lock", ".snap", ".map",
+        ".generated.ts", ".generated.js", ".pb.go", "_pb2.py",
+    )
     for path, content in files_dict.items():
         if _is_binary_path(path):
             continue
         if _should_skip_path(path):
             continue
-        # Min-js / lock files
         filename = path.split("/")[-1].lower()
-        if filename.endswith(".min.js") or filename.endswith(".min.css"):
+        if filename in skip_exact or filename.endswith(skip_suffixes):
             continue
-        if filename.endswith(".lock") or filename == "package-lock.json":
-            continue
-        if filename.endswith(".snap"):
-            continue
+        # Deduplicate identical non-empty file contents
+        stripped = content.strip()
+        if stripped:
+            content_hash = hashlib.sha256(stripped.encode("utf-8", errors="ignore")).hexdigest()
+            if content_hash in seen_hashes:
+                continue
+            seen_hashes.add(content_hash)
         # Cap content length
         if len(content.encode("utf-8")) > max_bytes:
             content = content[: max_bytes] + "\n... [truncated]"
@@ -197,10 +209,34 @@ def detect_language(filename: str, content: str = "") -> str:
     return "Unknown"
 
 
+_CODE_EXTS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt",
+    ".rb", ".php", ".cs", ".cpp", ".c", ".swift", ".vue", ".svelte", ".sql",
+}
+_DOC_EXTS = {".md", ".rst", ".txt"}
+
+
+def _file_priority_key(path: str) -> Tuple[int, str]:
+    """Prioritize core application logic over config, tests, and docs."""
+    lower = path.lower()
+    ext = os.path.splitext(lower)[1]
+    parts = lower.replace("\\", "/").split("/")
+    is_test = any(p in ("test", "tests", "__tests__", "spec", "specs") for p in parts) or ".test." in lower or ".spec." in lower
+    is_doc = ext in _DOC_EXTS or any(p in ("docs", "doc") for p in parts)
+    if ext in _CODE_EXTS and not is_test and not is_doc:
+        return (0, lower)
+    if not is_test and not is_doc:
+        return (1, lower)
+    if is_test:
+        return (2, lower)
+    return (3, lower)
+
+
 def build_file_summary(files_dict: Dict[str, str]) -> str:
     """
     Build a structured summary of the codebase for the AI prompt.
     Includes line numbers so the AI can reference them in findings.
+    Orders file contents by priority (application logic first).
     """
     lines = ["=== CODEBASE FILE TREE ==="]
     total_chars = 0
@@ -214,7 +250,8 @@ def build_file_summary(files_dict: Dict[str, str]) -> str:
     lines.append(f"\nTotal: {len(files_dict)} files, {total_chars} chars")
     lines.append("\n=== FILE CONTENTS ===")
 
-    for path, content in sorted(files_dict.items()):
+    for path in sorted(files_dict.keys(), key=_file_priority_key):
+        content = files_dict[path]
         lang = detect_language(path, content)
         lines.append(f"\n--- {path} ({lang}) ---")
         # Add line numbers to every line so AI can cite them exactly

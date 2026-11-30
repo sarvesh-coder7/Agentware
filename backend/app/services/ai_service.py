@@ -37,6 +37,38 @@ def mask_key(k: Optional[str]) -> str:
     return f"{k_str[:4]}...{k_str[-3:]}" if len(k_str) > 8 else "***"
 
 
+_KEY_PATTERNS = [
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE),
+    re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,})\b"),
+    re.compile(r"\b(gsk_[A-Za-z0-9_\-]{8,})\b"),
+    re.compile(r"\b(AIza[A-Za-z0-9_\-]{8,})\b"),
+    re.compile(r"\b(xpl_[A-Za-z0-9_\-]{8,})\b"),
+]
+
+
+def _sanitize_error(err_str: str, candidate_keys: List[str]) -> str:
+    """Remove any configured or pattern-matched API keys from error strings."""
+    sanitized = err_str or ""
+    for key in candidate_keys:
+        if key and key in sanitized:
+            sanitized = sanitized.replace(key, mask_key(key))
+    for pat in _KEY_PATTERNS:
+        sanitized = pat.sub(lambda m: f"{m.group(1)[:4]}***" if m.lastindex else "***", sanitized)
+    return sanitized
+
+
+def _classify_provider_error(err_str: str) -> str:
+    """Return a concise, user-actionable classification for common provider errors."""
+    lower = err_str.lower()
+    if "402" in lower or "payment" in lower or "billing" in lower:
+        return f"Payment/billing verification required (HTTP 402): {err_str[:220]}"
+    if "model_requires_purchase" in lower or "insufficient_quota" in lower or "quota" in lower:
+        return f"Insufficient quota or model access required (HTTP 429): {err_str[:220]}"
+    if "413" in lower or "tpm" in lower or "tokens per minute" in lower or "rate_limit" in lower or "request too large" in lower:
+        return f"Token/rate limit exceeded (TPM/payload limit): {err_str[:220]}"
+    return err_str[:300]
+
+
 async def execute_provider_completion(
     provider_name: str,
     base_url: str,
@@ -72,6 +104,7 @@ async def multi_provider_completion(
     messages: List[Dict[str, str]],
     temperature: float = 0.2,
     max_tokens: int = 8192,
+    prompt_builder: Optional[Any] = None,
 ) -> str:
     """
     Execute completion through strict sequential provider priority hierarchy:
@@ -79,12 +112,9 @@ async def multi_provider_completion(
       2. Google Gemini             - SECONDARY
       3. Groq                      - TERTIARY (Final Fallback)
 
+    Applies provider-specific output token budgets and prompt size limits.
     Only falls back to the next provider if the preceding one fails.
-    Never calls providers in parallel. Validates API keys before initialization.
     """
-    # 1. Primary: Astra
-    # 2. Secondary: Gemini
-    # 3. Tertiary: Groq
     provider_candidates = []
 
     if settings.ASTRA_API_KEY and settings.ASTRA_API_KEY.strip():
@@ -93,6 +123,8 @@ async def multi_provider_completion(
             "base_url": settings.ASTRA_BASE_URL or "https://api.experientiallabs.ai/v1",
             "api_key": settings.ASTRA_API_KEY.strip(),
             "model": settings.ASTRA_MODEL or "gpt-6-astra",
+            "max_output_tokens": settings.ASTRA_MAX_OUTPUT_TOKENS,
+            "max_prompt_chars": settings.ASTRA_MAX_PROMPT_CHARS,
         })
     else:
         logger.warning("Primary provider 'astra' skipped: ASTRA_API_KEY not configured")
@@ -109,6 +141,8 @@ async def multi_provider_completion(
             "base_url": gemini_base,
             "api_key": settings.GEMINI_API_KEY.strip(),
             "model": settings.GEMINI_MODEL or "gemini-2.5-flash",
+            "max_output_tokens": settings.GEMINI_MAX_OUTPUT_TOKENS,
+            "max_prompt_chars": settings.GEMINI_MAX_PROMPT_CHARS,
         })
     else:
         logger.warning("Secondary provider 'gemini' skipped: GEMINI_API_KEY not configured")
@@ -119,6 +153,8 @@ async def multi_provider_completion(
             "base_url": settings.GROQ_BASE_URL or "https://api.groq.com/openai/v1",
             "api_key": settings.GROQ_API_KEY.strip(),
             "model": settings.GROQ_MODEL or "openai/gpt-oss-120b",
+            "max_output_tokens": settings.GROQ_MAX_OUTPUT_TOKENS,
+            "max_prompt_chars": settings.GROQ_MAX_PROMPT_CHARS,
         })
     else:
         logger.warning("Tertiary provider 'groq' skipped: GROQ_API_KEY not configured")
@@ -126,30 +162,39 @@ async def multi_provider_completion(
     if not provider_candidates:
         raise RuntimeError("No AI providers configured. Please set ASTRA_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY.")
 
+    candidate_keys = [c.get("api_key", "") for c in provider_candidates]
     errors = {}
     for p in provider_candidates:
+        provider_max_tokens = min(max_tokens, p["max_output_tokens"])
+        provider_messages = messages
+        if prompt_builder is not None:
+            user_content = prompt_builder(p["max_prompt_chars"])
+            provider_messages = [
+                m if m.get("role") != "user" else {"role": "user", "content": user_content}
+                for m in messages
+            ]
         try:
             content, active_provider, active_model = await execute_provider_completion(
                 provider_name=p["name"],
                 base_url=p["base_url"],
                 api_key=p["api_key"],
                 model=p["model"],
-                messages=messages,
+                messages=provider_messages,
                 temperature=temperature,
-                max_tokens=max_tokens,
+                max_tokens=provider_max_tokens,
             )
-            logger.info(f"Analysis successfully completed using provider '{active_provider}' and model '{active_model}'")
+            logger.info(
+                f"Analysis successfully completed using provider '{active_provider}' "
+                f"and model '{active_model}' (max_tokens={provider_max_tokens})"
+            )
             return content
         except Exception as e:
-            raw_err = str(e)
-            # Ensure API keys are NEVER exposed in errors or logs
-            sanitized_err = raw_err
-            for candidate in provider_candidates:
-                key = candidate.get("api_key", "")
-                if key and key in sanitized_err:
-                    sanitized_err = sanitized_err.replace(key, mask_key(key))
-            logger.warning(f"Provider '{p['name']}' ({p['model']}) failed: {sanitized_err}. Attempting fallback...")
-            errors[p["name"]] = sanitized_err
+            sanitized_err = _sanitize_error(str(e), candidate_keys)
+            classified_err = _classify_provider_error(sanitized_err)
+            logger.warning(
+                f"Provider '{p['name']}' ({p['model']}) failed: {classified_err}. Attempting fallback..."
+            )
+            errors[p["name"]] = classified_err
 
     # All providers in the hierarchy failed
     error_summary = "; ".join(f"[{prov}]: {err}" for prov, err in errors.items())
@@ -543,6 +588,7 @@ async def analyze_repository(
             ],
             temperature=0.2,
             max_tokens=8192,
+            prompt_builder=lambda max_chars: _smart_truncate_prompt(file_summary, repo_context, max_chars=max_chars),
         )
     except Exception as e:
         logger.error(f"AI multi-provider call failed: {e}")
