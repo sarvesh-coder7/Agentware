@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-dotenv
+httpx
+python-multipart
+openai
+GitPython
+google-genai
+tree-sitter-language-pack
+radon
+bandit
+pip-audit
