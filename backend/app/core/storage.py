@@ -5,7 +5,22 @@ import os
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data")
+# Storage configuration
+IS_VERCEL = os.getenv("VERCEL") == "1"
+
+LOCAL_DATA_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+    "data"
+)
+
+DEFAULT_DATA_DIR = (
+    "/tmp/agentware-data"
+    if IS_VERCEL
+    else LOCAL_DATA_DIR
+)
+
+DATA_DIR = os.getenv("DATA_DIR", DEFAULT_DATA_DIR)
+
 ANALYSES_FILE = os.path.join(DATA_DIR, "analyses.json")
 MESSAGES_FILE = os.path.join(DATA_DIR, "messages.json")
 
